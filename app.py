@@ -35,13 +35,14 @@ def send_telegram_alert(token, chat_id, message):
 
 
 # ==========================================
-# 3. 미국 주식 연산 (CBOE + Stooq / 진단 상태 포함)
+# 3. 미국 주식 연산 (CBOE + Yahoo v7 백업 + 120일선)
 # ==========================================
 @st.cache_data(ttl=300)
 def get_us_stock_data(ticker_symbol):
     ticker_symbol = ticker_symbol.upper().strip()
     current_price, ma20, std20, z_score = None, None, None, 0.0
-    high_52w, low_52w, ma200, pos_52w, disp_200 = None, None, None, None, None
+    high_52w, low_52w, ma120, ma200 = None, None, None, None
+    pos_52w, disp_120, disp_200 = None, None, None
     hist_len = 0
     opt_status = "OK"
 
@@ -68,12 +69,14 @@ def get_us_stock_data(ticker_symbol):
                 df_1y = df_hist.tail(250)
                 high_52w = float(df_1y['High'].max()) if 'High' in df_1y.columns else float(df_1y['Close'].max())
                 low_52w = float(df_1y['Low'].min()) if 'Low' in df_1y.columns else float(df_1y['Close'].min())
+                if hist_len >= 120:
+                    ma120 = float(df_hist['Close'].rolling(120).mean().iloc[-1])
                 if hist_len >= 200:
                     ma200 = float(df_hist['Close'].rolling(200).mean().iloc[-1])
     except Exception:
         pass
 
-# 2) Stooq 지연 시 Yahoo v8 Chart 백업
+    # 2) Stooq 지연/부족 시 Yahoo v8 Chart 백업
     if ma20 is None or high_52w is None or ma200 is None:
         try:
             chart_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker_symbol}?range=1y&interval=1d"
@@ -91,12 +94,14 @@ def get_us_stock_data(ticker_symbol):
                     std20 = float(s_close.rolling(20).std().iloc[-1])
                     high_52w = float(max(highs)) if highs else float(s_close.max())
                     low_52w = float(min(lows)) if lows else float(s_close.min())
+                    if hist_len >= 120:
+                        ma120 = float(s_close.rolling(120).mean().iloc[-1])
                     if hist_len >= 200:
                         ma200 = float(s_close.rolling(200).mean().iloc[-1])
         except Exception:
             pass
 
-   # 3) 옵션 체인 및 Max Pain (CBOE 헤더 보강 + Yahoo v7 백업)
+    # 3) 옵션 체인 및 Max Pain (CBOE 헤더 보강 + Yahoo v7 백업)
     max_pain, call_wall, put_wall = None, None, None
     calls_df, puts_df, selected_exp = None, None, None
 
@@ -233,11 +238,14 @@ def get_us_stock_data(ticker_symbol):
                     opt_status += " | YF EMPTY"
         except Exception as e:
             opt_status += f" | YF ERR: {type(e).__name__}"
+
     # 4) 지표 정규화
     if current_price and ma20 and std20 and std20 > 0:
         z_score = (current_price - ma20) / std20
     if current_price and high_52w and low_52w and high_52w > low_52w:
         pos_52w = ((current_price - low_52w) / (high_52w - low_52w)) * 100.0
+    if current_price and ma120 and ma120 > 0:
+        disp_120 = ((current_price - ma120) / ma120) * 100.0
     if current_price and ma200 and ma200 > 0:
         disp_200 = ((current_price - ma200) / ma200) * 100.0
 
@@ -257,12 +265,15 @@ def get_us_stock_data(ticker_symbol):
         'high_52w': high_52w,
         'low_52w': low_52w,
         'pos_52w': pos_52w,
+        'disp_120': disp_120,
         'disp_200': disp_200,
         'opt_status': opt_status,
         'hist_len': hist_len
     }
+
+
 # ==========================================
-# 4. 한국 주식 연산 (네이버 금융 300일 시세)
+# 4. 한국 주식 연산 (네이버 금융 300일 시세 + 120일선)
 # ==========================================
 @st.cache_data(ttl=300)
 def get_kr_stock_data(ticker_symbol):
@@ -301,11 +312,14 @@ def get_kr_stock_data(ticker_symbol):
         std20 = float(df['Close'].rolling(20).std().iloc[-1])
         z_score = (current_price - ma20) / std20 if std20 > 0 else 0.0
 
-        # 52주 고저점 및 200일선
+        # 52주 고저점 및 120/200일선
         df_1y = df.tail(250)
         high_52w = float(df_1y['High'].max())
         low_52w = float(df_1y['Low'].min())
         pos_52w = ((current_price - low_52w) / (high_52w - low_52w)) * 100.0 if high_52w > low_52w else 50.0
+
+        ma120 = float(df['Close'].rolling(120).mean().iloc[-1]) if len(df) >= 120 else None
+        disp_120 = ((current_price - ma120) / ma120) * 100.0 if ma120 else None
 
         ma200 = float(df['Close'].rolling(200).mean().iloc[-1]) if len(df) >= 200 else None
         disp_200 = ((current_price - ma200) / ma200) * 100.0 if ma200 else None
@@ -332,6 +346,7 @@ def get_kr_stock_data(ticker_symbol):
             'high_52w': high_52w,
             'low_52w': low_52w,
             'pos_52w': pos_52w,
+            'disp_120': disp_120,
             'disp_200': disp_200
         }
     except Exception:
@@ -359,7 +374,7 @@ if st.sidebar.button("🔔 텔레그램 연결 테스트"):
 
 
 # ==========================================
-# 6. 메인 UI (Tesla 포함 섹터 큐레이션 + 진단 바)
+# 6. 메인 UI (섹터 큐레이션 + 120일선 + 진단 바)
 # ==========================================
 st.title("📈 수급 퀀트 레이더 대시보드")
 
@@ -405,12 +420,14 @@ with tab1:
         m3.metric("Call Wall (저항)", f"${data_us['call_wall']:,.2f}" if data_us['call_wall'] else "N/A")
         m4.metric("Put Wall (지지)", f"${data_us['put_wall']:,.2f}" if data_us['put_wall'] else "N/A")
 
-        h1, h2, h3 = st.columns(3)
+        h1, h2, h3, h4 = st.columns(4)
         h1.metric("가격 Z-Score (20D)", f"{data_us['z_score']:+.2f} σ")
-        h2.metric("52주 레인지 위치", f"{data_us['pos_52w']:.1f}%" if data_us['pos_52w'] is not None else "N/A",
-                  help="0%에 가까울수록 52주 최저점 바닥권, 100%에 가까울수록 최고점 신고가권")
+        h2.metric("120일선 이격도", f"{data_us['disp_120']:+.1f}%" if data_us['disp_120'] is not None else "N/A",
+                  help="약 6개월 중기 수급선 대비 괴리율")
         h3.metric("200일선 이격도", f"{data_us['disp_200']:+.1f}%" if data_us['disp_200'] is not None else "N/A",
                   help="기관 1년 장기 매집선 대비 괴리율 (상장 기간이 200일 미만인 신규주는 N/A)")
+        h4.metric("52주 레인지 위치", f"{data_us['pos_52w']:.1f}%" if data_us['pos_52w'] is not None else "N/A",
+                  help="0%에 가까울수록 52주 최저점 바닥권, 100%에 가까울수록 최고점 신고가권")
 
         st.caption(f"기준 옵션 만기일: {data_us['exp_date'] if data_us['exp_date'] else '옵션 없음 (소형주 또는 신규 상장주)'}")
 
@@ -508,12 +525,14 @@ with tab2:
         k2.metric("매물대 저항선", res_val)
         k3.metric("매물대 지지선", sup_val)
 
-        kh1, kh2, kh3 = st.columns(3)
+        kh1, kh2, kh3, kh4 = st.columns(4)
         kh1.metric("가격 Z-Score (20D)", f"{data_kr['z_score']:+.2f} σ")
-        kh2.metric("52주 레인지 위치", f"{data_kr['pos_52w']:.1f}%" if data_kr['pos_52w'] is not None else "N/A",
-                   help="0% 바닥권 ~ 100% 신고가권")
+        kh2.metric("120일선 이격도", f"{data_kr['disp_120']:+.1f}%" if data_kr['disp_120'] is not None else "N/A",
+                   help="120일 중기 수급선 대비 이격률")
         kh3.metric("200일선 이격도", f"{data_kr['disp_200']:+.1f}%" if data_kr['disp_200'] is not None else "N/A",
                    help="200일 장기 이평선 대비 이격률")
+        kh4.metric("52주 레인지 위치", f"{data_kr['pos_52w']:.1f}%" if data_kr['pos_52w'] is not None else "N/A",
+                   help="0% 바닥권 ~ 100% 신고가권")
 
         df_chart = data_kr['ohlcv'].tail(45)
         fig_kr = go.Figure()
