@@ -80,36 +80,4 @@ def get_us_stock_data(ticker_symbol):
             res_chart = requests.get(chart_url, headers=headers, timeout=6)
             if res_chart.status_code == 200:
                 quote = res_chart.json()['chart']['result'][0]['indicators']['quote'][0]
-                closes = [c for c in quote.get('close', []) if c is not None]
-                highs = [h for h in quote.get('high', []) if h is not None]
-                lows = [l for l in quote.get('low', []) if l is not None]
-                hist_len = len(closes)
-                if hist_len >= 20:
-                    s_close = pd.Series(closes)
-                    current_price = float(s_close.iloc[-1])
-                    ma20 = float(s_close.rolling(20).mean().iloc[-1])
-                    std20 = float(s_close.rolling(20).std().iloc[-1])
-                    high_52w = float(max(highs)) if highs else float(s_close.max())
-                    low_52w = float(min(lows)) if lows else float(s_close.min())
-                    if hist_len >= 200:
-                        ma200 = float(s_close.rolling(200).mean().iloc[-1])
-        except Exception:
-            pass
-
-    # 3) 옵션 체인 및 Max Pain (CBOE 거래소 직결)
-    max_pain, call_wall, put_wall = None, None, None
-    calls_df, puts_df, selected_exp = None, None, None
-
-    try:
-        cboe_url = f"https://cdn.cboe.com/api/global/delayed_quotes/options/{ticker_symbol}.json"
-        res = requests.get(cboe_url, headers=headers, timeout=8)
-        if res.status_code != 200:
-            opt_status = f"HTTP {res.status_code}"
-        else:
-            cboe_data = res.json().get('data', {})
-            cboe_price = float(cboe_data.get('current_price', 0.0) or 0.0)
-            if cboe_price > 0:
-                current_price = cboe_price
-
-            raw_options = cboe_data.get('options') or []
-            if not raw_options:
+                closes = [c for c in quote.get('close', []) if c is not
