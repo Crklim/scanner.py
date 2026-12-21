@@ -112,4 +112,4 @@ def get_us_stock_data(ticker_symbol):
                 current_price = cboe_price
 
             raw_options = cboe_data.get('options') or []
-            if not raw_
+            if not raw_options:
