@@ -295,7 +295,7 @@ enable_alert = st.sidebar.checkbox("임계치 도달 시 자동 알림 발송", 
 if st.sidebar.button("🔔 텔레그램 연결 테스트"):
     success, msg = send_telegram_alert(bot_token, chat_id, "✅ *[수급 퀀트 레이더]* 텔레그램 알림 시스템 정상 연동 완료!")
     if success:
-st.sidebar.success("테스트 메시지 발송 완료!")
+        st.sidebar.success("테스트 메시지 발송 완료!")
     else:
         st.sidebar.error(f"전송 실패: {msg}")
 
