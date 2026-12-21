@@ -96,15 +96,24 @@ def get_us_stock_data(ticker_symbol):
         except Exception:
             pass
 
-    # 3) 옵션 체인 및 Max Pain (CBOE 거래소 직결)
+   # 3) 옵션 체인 및 Max Pain (CBOE 헤더 보강 + Yahoo v7 백업)
     max_pain, call_wall, put_wall = None, None, None
     calls_df, puts_df, selected_exp = None, None, None
 
+    # 3-1) CBOE 시도 (브라우저 유사 헤더 적용)
     try:
+        cboe_headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': 'https://www.cboe.com/',
+            'Origin': 'https://www.cboe.com'
+        }
+        sess = requests.Session()
         cboe_url = f"https://cdn.cboe.com/api/global/delayed_quotes/options/{ticker_symbol}.json"
-        res = requests.get(cboe_url, headers=headers, timeout=8)
+        res = sess.get(cboe_url, headers=cboe_headers, timeout=8)
         if res.status_code != 200:
-            opt_status = f"HTTP {res.status_code}"
+            opt_status = f"CBOE HTTP {res.status_code}"
         else:
             cboe_data = res.json().get('data', {})
             cboe_price = float(cboe_data.get('current_price', 0.0) or 0.0)
@@ -113,7 +122,7 @@ def get_us_stock_data(ticker_symbol):
 
             raw_options = cboe_data.get('options') or []
             if not raw_options:
-                opt_status = "EMPTY_OPTIONS"
+                opt_status = "CBOE EMPTY_OPTIONS"
             else:
                 parsed_list = []
                 pattern = re.compile(r'^([A-Za-z0-9]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$')
@@ -136,14 +145,13 @@ def get_us_stock_data(ticker_symbol):
                         })
 
                 if not parsed_list:
-                    opt_status = "REGEX_MISMATCH"
+                    opt_status = "CBOE REGEX_MISMATCH"
                 else:
                     df_all = pd.DataFrame(parsed_list)
                     today_str = datetime.now().strftime('%Y-%m-%d')
                     future_exps = sorted([d for d in df_all['exp_date'].unique() if d >= today_str])
                     exp_candidates = future_exps if future_exps else sorted(df_all['exp_date'].unique())
 
-                    selected_exp = None
                     for exp in exp_candidates:
                         sub = df_all[df_all['exp_date'] == exp]
                         if sub['openInterest'].sum() > 0:
@@ -170,11 +178,61 @@ def get_us_stock_data(ticker_symbol):
                     if not puts_df.empty and puts_df['openInterest'].sum() > 0:
                         put_wall = puts_df.loc[puts_df['openInterest'].idxmax()]['strike']
 
-                    if max_pain is None:
-                        opt_status = "PARSE_OR_OI_ZERO"
+                    if max_pain is not None:
+                        opt_status = "OK (CBOE)"
+                    else:
+                        opt_status = "CBOE OI_ZERO"
     except Exception as e:
-        opt_status = f"ERR: {type(e).__name__}"
+        opt_status = f"CBOE ERR: {type(e).__name__}"
 
+    # 3-2) CBOE 실패 시 Yahoo v7 옵션 체인 백업
+    if max_pain is None:
+        try:
+            yf_opt_url = f"https://query1.finance.yahoo.com/v7/finance/options/{ticker_symbol}"
+            res_yf = requests.get(yf_opt_url, headers=headers, timeout=8)
+            if res_yf.status_code != 200:
+                opt_status += f" | YF HTTP {res_yf.status_code}"
+            else:
+                result_list = res_yf.json().get('optionChain', {}).get('result', [])
+                if result_list and result_list[0].get('options'):
+                    opt_obj = result_list[0]['options'][0]
+                    exp_ts = opt_obj.get('expirationDate')
+                    if exp_ts:
+                        selected_exp = datetime.fromtimestamp(exp_ts).strftime('%Y-%m-%d')
+
+                    raw_calls = opt_obj.get('calls', [])
+                    raw_puts = opt_obj.get('puts', [])
+                    calls_df = pd.DataFrame([
+                        {'strike': float(c.get('strike', 0)), 'openInterest': float(c.get('openInterest', 0) or 0)}
+                        for c in raw_calls
+                    ]) if raw_calls else pd.DataFrame(columns=['strike', 'openInterest'])
+                    puts_df = pd.DataFrame([
+                        {'strike': float(p.get('strike', 0)), 'openInterest': float(p.get('openInterest', 0) or 0)}
+                        for p in raw_puts
+                    ]) if raw_puts else pd.DataFrame(columns=['strike', 'openInterest'])
+
+                    all_strikes = sorted(list(set(calls_df['strike']).union(set(puts_df['strike']))))
+                    total_loss = {}
+                    for s in all_strikes:
+                        c_loss = np.maximum(0, s - calls_df['strike']) * calls_df['openInterest']
+                        p_loss = np.maximum(0, puts_df['strike'] - s) * puts_df['openInterest']
+                        total_loss[s] = c_loss.sum() + p_loss.sum()
+
+                    if total_loss and (calls_df['openInterest'].sum() + puts_df['openInterest'].sum() > 0):
+                        max_pain = min(total_loss, key=total_loss.get)
+                    if not calls_df.empty and calls_df['openInterest'].sum() > 0:
+                        call_wall = calls_df.loc[calls_df['openInterest'].idxmax()]['strike']
+                    if not puts_df.empty and puts_df['openInterest'].sum() > 0:
+                        put_wall = puts_df.loc[puts_df['openInterest'].idxmax()]['strike']
+
+                    if max_pain is not None:
+                        opt_status = "OK (YF)"
+                    else:
+                        opt_status += " | YF OI_ZERO"
+                else:
+                    opt_status += " | YF EMPTY"
+        except Exception as e:
+            opt_status += f" | YF ERR: {type(e).__name__}"
     # 4) 지표 정규화
     if current_price and ma20 and std20 and std20 > 0:
         z_score = (current_price - ma20) / std20
