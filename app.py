@@ -295,4 +295,202 @@ enable_alert = st.sidebar.checkbox("임계치 도달 시 자동 알림 발송", 
 if st.sidebar.button("🔔 텔레그램 연결 테스트"):
     success, msg = send_telegram_alert(bot_token, chat_id, "✅ *[수급 퀀트 레이더]* 텔레그램 알림 시스템 정상 연동 완료!")
     if success:
-        st
+st.sidebar.success("테스트 메시지 발송 완료!")
+    else:
+        st.sidebar.error(f"전송 실패: {msg}")
+
+
+# ==========================================
+# 6. 메인 UI (Tesla 포함 섹터 큐레이션 + 진단 바)
+# ==========================================
+st.title("📈 수급 퀀트 레이더 대시보드")
+
+tab1, tab2 = st.tabs(["🇺🇸 미국 관심 종목", "🇰🇷 국내 관심 종목"])
+
+# --- 미국 주식 탭 ---
+with tab1:
+    us_sectors = {
+        "AI & 빅테크 (AI / BigTech)": ["TSLA", "PLTR", "MSFT", "GOOGL", "META", "AMZN", "AAPL"],
+        "항공 & 우주 (Aviation / Aerospace)": ["SPCX", "RKLB", "BA", "DAL", "UAL"],
+        "반도체 (Semiconductors)": ["NVDA", "AMD", "TSM", "MU", "AVGO", "ASML", "QCOM"],
+        "블록체인 (Blockchain / Crypto)": ["COIN", "MSTR", "MARA", "CLSK", "BMNR"],
+        "방산 (Defense)": ["LMT", "RTX", "NOC", "GD"]
+    }
+
+    col_sec_us, col_sym_us = st.columns([1, 2])
+    with col_sec_us:
+        selected_us_sec = st.selectbox("섹터 선택", list(us_sectors.keys()), index=0, key="us_sec_sel")
+    with col_sym_us:
+        selected_us = st.selectbox("종목 선택", us_sectors[selected_us_sec], index=0, key="us_sym_sel")
+
+    if selected_us == "SPCX":
+        st.caption("ℹ️ SPCX: SpaceX (Space Exploration Technologies Corp.) 공식 나스닥 상장 티커")
+    elif selected_us == "TSLA":
+        st.caption("ℹ️ TSLA: 테슬라 (옵션 Max Pain 및 52주 레인지 트래킹)")
+
+    data_us = get_us_stock_data(selected_us)
+
+    # 캐시 초기화 및 진단 표시 바
+    col_btn, col_dbg = st.columns([1, 3])
+    with col_btn:
+        if st.button("🔄 캐시 초기화", key="clear_cache_us"):
+            st.cache_data.clear()
+            st.rerun()
+    with col_dbg:
+        if data_us and data_us.get("max_pain") is None:
+            st.caption(f"🔍 옵션 진단: `{data_us.get('opt_status')}` | 일봉 수: `{data_us.get('hist_len')}일`")
+
+    if data_us:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("현재가", f"${data_us['price']:,.2f}")
+        m2.metric("Max Pain", f"${data_us['max_pain']:,.2f}" if data_us['max_pain'] else "N/A")
+        m3.metric("Call Wall (저항)", f"${data_us['call_wall']:,.2f}" if data_us['call_wall'] else "N/A")
+        m4.metric("Put Wall (지지)", f"${data_us['put_wall']:,.2f}" if data_us['put_wall'] else "N/A")
+
+        h1, h2, h3 = st.columns(3)
+        h1.metric("가격 Z-Score (20D)", f"{data_us['z_score']:+.2f} σ")
+        h2.metric("52주 레인지 위치", f"{data_us['pos_52w']:.1f}%" if data_us['pos_52w'] is not None else "N/A",
+                  help="0%에 가까울수록 52주 최저점 바닥권, 100%에 가까울수록 최고점 신고가권")
+        h3.metric("200일선 이격도", f"{data_us['disp_200']:+.1f}%" if data_us['disp_200'] is not None else "N/A",
+                  help="기관 1년 장기 매집선 대비 괴리율 (상장 기간이 200일 미만인 신규주는 N/A)")
+
+        st.caption(f"기준 옵션 만기일: {data_us['exp_date'] if data_us['exp_date'] else '옵션 없음 (소형주 또는 신규 상장주)'}")
+
+        calls = data_us['calls']
+        puts = data_us['puts']
+        if calls is not None and puts is not None and not calls.empty and not puts.empty:
+            merged = pd.merge(calls, puts, on="strike", how="outer", suffixes=('_call', '_put')).fillna(0)
+            curr_p = data_us['price']
+            merged = merged[(merged['strike'] >= curr_p * 0.75) & (merged['strike'] <= curr_p * 1.25)]
+            merged = merged.sort_values("strike")
+
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                x=merged['strike'], y=merged['openInterest_call'],
+                name='Call OI (저항)', marker_color='rgba(239, 83, 80, 0.75)'
+            ))
+            fig.add_trace(go.Bar(
+                x=merged['strike'], y=merged['openInterest_put'],
+                name='Put OI (지지)', marker_color='rgba(66, 165, 245, 0.75)'
+            ))
+
+            fig.add_vline(x=curr_p, line_dash="dash", line_color="white", annotation_text=f"현재가: ${curr_p:.2f}")
+            if data_us['max_pain']:
+                fig.add_vline(x=data_us['max_pain'], line_dash="dot", line_color="gold", annotation_text=f"Max Pain: ${data_us['max_pain']:.2f}")
+
+            fig.update_layout(
+                title=f"{selected_us} 스트라이크별 미결제약정(OI) 프로파일 ({data_us['exp_date']})",
+                barmode='group',
+                xaxis_title="Strike ($)",
+                yaxis_title="Open Interest",
+                template="plotly_dark",
+                height=420,
+                margin=dict(l=20, r=20, t=40, b=20)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.warning("데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
+
+
+# --- 한국 주식 탭 ---
+with tab2:
+    kr_sectors = {
+        "반도체 & IT 부품": {
+            "삼성전자 (005930)": "005930",
+            "SK하이닉스 (000660)": "000660",
+            "한미반도체 (042700)": "042700",
+            "리노공업 (058470)": "058470",
+            "피노 (033790)": "033790"
+        },
+        "전력 인프라 & AI 에너지": {
+            "LS ELECTRIC (010120)": "010120",
+            "HD현대일렉트릭 (267260)": "267260",
+            "효성중공업 (298040)": "298040"
+        },
+        "블록체인 / STO": {
+            "우리기술투자 (041190)": "041190",
+            "갤럭시아머니트리 (094480)": "094480",
+            "다날 (064260)": "064260"
+        },
+        "AI & 플랫폼": {
+            "NAVER (035420)": "035420",
+            "카카오 (035720)": "035720",
+            "루닛 (328130)": "328130",
+            "솔트룩스 (304100)": "304100"
+        },
+        "항공 & 우주": {
+            "대한항공 (003490)": "003490",
+            "한국항공우주 (047810)": "047810",
+            "쎄트렉아이 (099320)": "099320"
+        },
+        "방산": {
+            "한화에어로스페이스 (012450)": "012450",
+            "현대로템 (064350)": "064350",
+            "LIG넥스원 (079550)": "079550",
+            "한화시스템 (272210)": "272210"
+        }
+    }
+
+    col_sec_kr, col_sym_kr = st.columns([1, 2])
+    with col_sec_kr:
+        selected_kr_sec = st.selectbox("섹터 선택", list(kr_sectors.keys()), index=0, key="kr_sec_sel")
+    with col_sym_kr:
+        selected_kr_name = st.selectbox("종목 선택", list(kr_sectors[selected_kr_sec].keys()), index=0, key="kr_sym_sel")
+        selected_kr_code = kr_sectors[selected_kr_sec][selected_kr_name]
+
+    data_kr = get_kr_stock_data(selected_kr_code)
+
+    if data_kr:
+        k1, k2, k3 = st.columns(3)
+        price_val = f"{int(data_kr['price']):,}원" if pd.notnull(data_kr['price']) else "N/A"
+        res_val = f"{int(data_kr['resistance']):,}원" if pd.notnull(data_kr['resistance']) else "N/A"
+        sup_val = f"{int(data_kr['support']):,}원" if pd.notnull(data_kr['support']) else "N/A"
+
+        k1.metric("현재가", price_val)
+        k2.metric("매물대 저항선", res_val)
+        k3.metric("매물대 지지선", sup_val)
+
+        kh1, kh2, kh3 = st.columns(3)
+        kh1.metric("가격 Z-Score (20D)", f"{data_kr['z_score']:+.2f} σ")
+        kh2.metric("52주 레인지 위치", f"{data_kr['pos_52w']:.1f}%" if data_kr['pos_52w'] is not None else "N/A",
+                   help="0% 바닥권 ~ 100% 신고가권")
+        kh3.metric("200일선 이격도", f"{data_kr['disp_200']:+.1f}%" if data_kr['disp_200'] is not None else "N/A",
+                   help="200일 장기 이평선 대비 이격률")
+
+        df_chart = data_kr['ohlcv'].tail(45)
+        fig_kr = go.Figure()
+
+        fig_kr.add_trace(go.Candlestick(
+            x=df_chart['Date'],
+            open=df_chart['Open'],
+            high=df_chart['High'],
+            low=df_chart['Low'],
+            close=df_chart['Close'],
+            name='주가',
+            increasing_line_color='#ef5350',
+            decreasing_line_color='#42a5f5'
+        ))
+
+        fig_kr.add_hline(
+            y=data_kr['resistance'],
+            line_dash="dash",
+            line_color="rgba(239, 83, 80, 0.8)",
+            annotation_text=f"저항선 {int(data_kr['resistance']):,}원"
+        )
+        fig_kr.add_hline(
+            y=data_kr['support'],
+            line_dash="dash",
+            line_color="rgba(66, 165, 245, 0.8)",
+            annotation_text=f"지지선 {int(data_kr['support']):,}원"
+        )
+
+        fig_kr.update_layout(
+            title=f"{selected_kr_name} 주가 추이 및 주요 매물대 라인",
+            xaxis_rangeslider_visible=False,
+            template="plotly_dark",
+            height=430,
+            margin=dict(l=20, r=20, t=40, b=20)
+        )
+        st.plotly_chart(fig_kr, use_container_width=True)
+    else:
+        st.warning("데이터를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.")
